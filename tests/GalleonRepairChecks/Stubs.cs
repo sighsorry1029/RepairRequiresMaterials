@@ -19,6 +19,7 @@ public class ItemDrop
     public class ItemData
     {
         public SharedData m_shared = new();
+        public int m_quality = 1;
         public float m_durability = 25;
         public float MaxDurability = 100;
         public int m_stack = 1;
@@ -75,6 +76,8 @@ public class Player : UnityEngine.Object
     public bool NoCost;
     public CraftingStation? Station;
     public Inventory GetInventory() => Inventory;
+    public bool IsDead() => false;
+    public bool IsTeleporting() => false;
     public bool NoCostCheat() => NoCost;
     public CraftingStation? GetCurrentCraftingStation() => Station;
     public void Message(MessageHud.MessageType type, string text) => Messages.Add(text);
@@ -100,13 +103,14 @@ public class Localization
 
 namespace RepairRequiresMaterials
 {
-    internal enum RepairPaymentKind { Free, StationMaterials, CraftingSkillFree }
+    internal enum RepairPaymentKind { Free, StationMaterials, CraftingSkillFree, PovUnique }
     internal sealed class RepairPreview
     {
         internal ItemDrop.ItemData Item = null!;
         internal RepairPaymentKind PaymentKind = RepairPaymentKind.StationMaterials;
         internal IReadOnlyList<RepairMaterialCost> Costs = Array.Empty<RepairMaterialCost>();
         internal bool UsesNearbyContainers;
+        internal bool UsesCraftFrom;
         internal string PlanIdentity = "same";
         internal bool HasSamePaymentPlan(RepairPreview other) => ReferenceEquals(Item, other.Item)
             && PlanIdentity == other.PlanIdentity;
@@ -125,7 +129,7 @@ namespace RepairRequiresMaterials
             results.Clear();
             player.Inventory.GetWornItems(results);
         }
-        internal static bool TryGetRepairPreview(Player player, ItemDrop.ItemData item, out RepairPreview? preview)
+        internal static bool TryGetRepairPreview(Player player, ItemDrop.ItemData item, out RepairPreview? preview, RepairPreview? accepted = null)
         {
             preview = CanRepairStructurally(player, item) ? PreviewBuilder?.Invoke(player, item) : null;
             return preview != null;
@@ -146,6 +150,7 @@ namespace RepairRequiresMaterials
         internal static int ResetCount;
         internal static int RefreshCount;
         internal static readonly List<ItemDrop.ItemData> Repaired = new();
+        internal static bool IsSelected(Player player, ItemDrop.ItemData item) => Current?.Item == item;
         internal static bool TryGetDisplayedPreview(Player player, out RepairPreview? preview)
         { preview = Displayed; return preview != null; }
         internal static bool TryGetPreviewForRepair(Player player, out RepairPreview? preview)
@@ -193,5 +198,32 @@ namespace RepairRequiresMaterials
     {
         internal readonly List<string> Warnings = new();
         internal void LogWarning(string message) => Warnings.Add(message);
+    }
+}
+
+namespace RepairRequiresMaterials
+{
+    internal static class CraftFromRepairIntegration
+    {
+        internal static Func<bool>? Valid;
+        internal static Action<int, Action>? Apply;
+        internal static Action<int>? Rollback;
+        internal static Action<int, string>? Done;
+        internal static Action<bool>? UniqueDone;
+        internal static Func<bool>? UniqueValid;
+        internal static ItemDrop.ItemData? UniqueTarget;
+        internal static int Calls;
+        internal sealed class RequestHandle : IDisposable
+        {
+            public void Dispose() { }
+        }
+        internal static IDisposable Request(Player p, RepairPreview preview, Func<bool> valid, Action<int, Action> apply,
+            Action<int> rollback, Action<int, string> done)
+        {
+            Calls++; Valid = valid; Apply = apply; Rollback = rollback; Done = done;
+            return new RequestHandle();
+        }
+        internal static bool RequestUnique(Player p, ItemDrop.ItemData item, Func<bool> valid, Action<bool> done)
+        { UniqueTarget = item; UniqueValid = valid; UniqueDone = done; return true; }
     }
 }

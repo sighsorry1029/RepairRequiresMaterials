@@ -10,7 +10,8 @@ internal enum RepairPaymentKind
 {
     Free,
     StationMaterials,
-    CraftingSkillFree
+    CraftingSkillFree,
+    PovUnique
 }
 
 internal sealed class RepairPreview
@@ -23,13 +24,15 @@ internal sealed class RepairPreview
         bool usesNearbyContainers,
         bool hasRawMaterialCost = false,
         string repairCostRoundingToken = "",
-        string skillFreeTicketToken = "")
+        string skillFreeTicketToken = "",
+        bool usesCraftFrom = false)
     {
         Item = item;
         PaymentKind = paymentKind;
         Costs = costs;
         DurabilityBucketPercent = durabilityBucketPercent;
         UsesNearbyContainers = usesNearbyContainers;
+        UsesCraftFrom = usesCraftFrom;
         HasRawMaterialCost = hasRawMaterialCost;
         RepairCostRoundingToken = repairCostRoundingToken;
         SkillFreeTicketToken = skillFreeTicketToken;
@@ -40,6 +43,7 @@ internal sealed class RepairPreview
     internal IReadOnlyList<RepairMaterialCost> Costs { get; }
     internal int DurabilityBucketPercent { get; }
     internal bool UsesNearbyContainers { get; }
+    internal bool UsesCraftFrom { get; }
     internal bool HasRawMaterialCost { get; }
     internal string RepairCostRoundingToken { get; }
     internal string SkillFreeTicketToken { get; }
@@ -54,7 +58,8 @@ internal sealed class RepairPreview
             UsesNearbyContainers,
             HasRawMaterialCost,
             RepairCostRoundingToken,
-            ticketToken);
+            ticketToken,
+            UsesCraftFrom);
     }
 
     internal bool HasSamePaymentPlan(RepairPreview other)
@@ -66,7 +71,7 @@ internal sealed class RepairPreview
             || !string.Equals(RepairCostRoundingToken, other.RepairCostRoundingToken, StringComparison.Ordinal)
             || !string.Equals(SkillFreeTicketToken, other.SkillFreeTicketToken, StringComparison.Ordinal)
             || (PaymentKind != RepairPaymentKind.CraftingSkillFree
-                && UsesNearbyContainers != other.UsesNearbyContainers)
+                && (UsesNearbyContainers != other.UsesNearbyContainers || UsesCraftFrom != other.UsesCraftFrom))
             || Costs.Count != other.Costs.Count)
         {
             return false;
@@ -170,9 +175,13 @@ internal static class RepairCostSystem
     internal static bool TryGetRepairPreview(
         Player player,
         ItemDrop.ItemData item,
-        out RepairPreview? preview)
+        out RepairPreview? preview,
+        RepairPreview? accepted = null)
     {
         preview = null;
+        if (player == null) return false;
+        if (!player.NoCostCheat() && CraftFromRepairIntegration.IsUnique(item))
+            return CraftFromRepairIntegration.TryUniquePreview(player, item, out preview);
         if (!CanRepairStructurally(player, item))
         {
             return false;
@@ -221,7 +230,7 @@ internal static class RepairCostSystem
             return true;
         }
 
-        RepairPreview? stationPreview = BuildMaterialPreview(player, item, recipe);
+        RepairPreview? stationPreview = BuildMaterialPreview(player, item, recipe, accepted);
         if (stationPreview == null)
         {
             return false;
@@ -243,6 +252,7 @@ internal static class RepairCostSystem
             case RepairPaymentKind.Free:
             case RepairPaymentKind.CraftingSkillFree:
                 return true;
+            case RepairPaymentKind.PovUnique:
             case RepairPaymentKind.StationMaterials:
                 for (int index = 0; index < preview.Costs.Count; ++index)
                 {
@@ -301,6 +311,10 @@ internal static class RepairCostSystem
         CraftingStation? station,
         bool atGalleonAnvil)
     {
+        if (player == null) return false;
+        if (!player.NoCostCheat() && CraftFromRepairIntegration.IsUnique(item))
+            return CraftFromRepairIntegration.AtUniqueTable(player, item);
+
         if (!CanRepairStructurally(player, item))
         {
             return false;
@@ -427,7 +441,8 @@ internal static class RepairCostSystem
     private static RepairPreview? BuildMaterialPreview(
         Player player,
         ItemDrop.ItemData item,
-        Recipe recipe)
+        Recipe recipe,
+        RepairPreview? accepted)
     {
         int bucketPercent = GetDurabilityBucketPercent(item);
         double missingDurabilityPercent = GetChargeableDamagePercent(item, bucketPercent);
@@ -441,6 +456,7 @@ internal static class RepairCostSystem
             0f,
             100f);
 
+        bool useCraftFrom = CraftFromRepairIntegration.CanUseChestMaterials(player);
         Piece.Requirement[] recipeResources = recipe.m_resources ?? Array.Empty<Piece.Requirement>();
         bool useFirstUpgradeAsBase = !HasBaseRecipeCost(recipeResources);
         Dictionary<string, AggregatedRequirement> requirementsByName = new(StringComparer.Ordinal);
@@ -468,7 +484,7 @@ internal static class RepairCostSystem
                 continue;
             }
 
-            string resourceName = requirement.m_resItem.m_itemData.m_shared.m_name;
+            string resourceName = useCraftFrom ? resourcePrefabName : requirement.m_resItem.m_itemData.m_shared.m_name;
             if (recipe.m_requireOnlyOneIngredient)
             {
                 orderedRequirements.Add(
@@ -501,7 +517,7 @@ internal static class RepairCostSystem
             return null;
         }
 
-        bool useNearbyContainers = AzuCraftyBoxesCompat.ShouldUseNearbyContainers();
+        bool useNearbyContainers = useCraftFrom || (!CraftFromRepairIntegration.Installed && AzuCraftyBoxesCompat.ShouldUseNearbyContainers());
         bool nearbyCountFailed = false;
         List<RepairMaterialCost> costs = new(orderedRequirements.Count);
         List<(RepairMaterialCost Cost, bool HasRawCost)>? alternatives = recipe.m_requireOnlyOneIngredient
@@ -551,14 +567,19 @@ internal static class RepairCostSystem
             }
 
             Piece.Requirement requirement = aggregated.SourceRequirement;
-            int inventoryAmount = CountInventory(player, requirement);
+            int inventoryAmount = useCraftFrom ? 0 : CountInventory(player, requirement);
             RepairMaterialCost cost = new(
                 requirement,
                 requiredAmount,
                 inventoryAmount,
                 aggregated.PrefabName);
             int availableAmount = inventoryAmount;
-            if (useNearbyContainers
+            if (useCraftFrom)
+            {
+                // A receipt validation checks identity and price; CraftFrom verifies stock before its debit.
+                availableAmount = accepted == null ? CraftFromRepairIntegration.Count(player, aggregated.PrefabName) : 0;
+            }
+            else if (useNearbyContainers
                 && !AzuCraftyBoxesCompat.TryCountAvailable(player, cost, inventoryAmount, out availableAmount))
             {
                 useNearbyContainers = false;
@@ -590,7 +611,10 @@ internal static class RepairCostSystem
 
         if (alternatives is { Count: > 0 })
         {
-            int selectedIndex = alternatives.FindIndex(alternative => alternative.Cost.IsAffordable);
+            // Preserve the accepted alternative when checking the price after the debit.
+            int selectedIndex = accepted?.Costs.Count == 1
+                ? alternatives.FindIndex(a => a.Cost.ResourcePrefabName == accepted.Costs[0].ResourcePrefabName)
+                : alternatives.FindIndex(a => a.Cost.IsAffordable);
             if (selectedIndex < 0)
             {
                 selectedIndex = 0;
@@ -610,7 +634,8 @@ internal static class RepairCostSystem
             bucketPercent,
             useNearbyContainers && costs.Count > 0,
             selectedPlanHasRawCost,
-            selectedPlanHasRawCost ? roundingContext?.Token ?? string.Empty : string.Empty);
+            selectedPlanHasRawCost ? roundingContext?.Token ?? string.Empty : string.Empty,
+            usesCraftFrom: useCraftFrom && costs.Count > 0);
     }
 
     private static int CountInventory(Player player, Piece.Requirement requirement)

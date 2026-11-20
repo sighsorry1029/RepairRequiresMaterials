@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../CraftFromRepairOperation.cs" Link="CraftFromRepairOperation.cs" />
     <Compile Include="../../RepairService.cs" Link="RepairService.cs" />
   </ItemGroup>
 </Project>

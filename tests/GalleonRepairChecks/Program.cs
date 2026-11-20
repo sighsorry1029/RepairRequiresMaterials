@@ -2,6 +2,10 @@ using RepairRequiresMaterials;
 
 var checks = new (string Name, Action Run)[]
 {
+    ("CraftFrom confirms only the selected durability and consumes once despite repeated clicks", DeferredRepair),
+    ("a station change, a selection change and close cancel delayed application", DeferredCancel),
+    ("auto repair reprices after each receipt and skips PoV uniques", DeferredBatch),
+    ("selected PoV unique uses its dedicated native request outside the vanilla button call", SelectedUnique),
     ("each selected repair reprices after earlier payment and does not repair other gear", FreshPayment),
     ("insufficient materials leave durability and cycles untouched", Insufficient),
     ("free repair completes each cycle once and persists zero-cost durability", FreeRepair),
@@ -34,6 +38,9 @@ return failures == 0 ? 0 : 1;
 
 static void Reset()
 {
+    RepairService.CancelPendingRepair();
+    CraftFromRepairIntegration.Calls = 0;
+    CraftFromRepairIntegration.UniqueTarget = null;
     RepairService.FlushDirtyNotifications();
     RepairSelectionState.Reset();
     RepairSelectionState.ResetCount = 0;
@@ -410,4 +417,104 @@ static void BatchContextRequired()
     Assert(RepairService.RepairAllAffordable(player) == 0, "non-local batch started");
     Assert(item.m_durability == 25 && player.Inventory.RemovalCount == 0,
         "invalid context changed inventory");
+}
+
+static RepairPreview ExternalPlan(Player player, ItemDrop.ItemData item)
+{
+    var preview = Plan(player, item);
+    preview.UsesNearbyContainers = preview.UsesCraftFrom = true;
+    return preview;
+}
+
+static void DeferredRepair()
+{
+    var player = new Player { Station = new() };
+    var item = Gear(player, "Sword");
+    var other = Gear(player, "Axe");
+    Material(player, "Iron", 1);
+    RepairCostSystem.PreviewBuilder = ExternalPlan;
+    RepairSelectionState.Current = ExternalPlan(player, item);
+    Assert(RepairService.TryRepairSelected(player), "request rejected");
+    Assert(!RepairService.TryRepairSelected(player), "repeat click started a second repair");
+    RepairService.UpdatePendingRepair();
+    Assert(CraftFromRepairIntegration.Calls == 1 && item.m_durability == 25, "early mutation or duplicate");
+    player.Inventory.RemoveItem("Iron", 1, -1, true);
+    Assert(CraftFromRepairIntegration.Valid!(), "post-debit revalidation rejected last unit");
+    int receipts = 0;
+    CraftFromRepairIntegration.Apply!(0, () =>
+    {
+        Assert(item.m_durability == 100 && other.m_durability == 25, "receipt issued before exact output");
+        receipts++;
+    });
+    CraftFromRepairIntegration.Done!(1, "ok");
+    RepairService.UpdatePendingRepair();
+    Assert(receipts == 1 && player.Inventory.RemovalCount == 1 && player.SkillGains.Count == 1, "double charge or XP");
+    Assert(AzuCraftyBoxesCompat.Calls == 0 && player.Inventory.ChangedCount == 1, "overlapping payment or missing notification");
+}
+
+static void DeferredCancel()
+{
+    var player = new Player { Station = new() };
+    var item = Gear(player, "Sword");
+    var other = Gear(player, "Axe");
+    Material(player, "Iron", 1);
+    RepairCostSystem.PreviewBuilder = ExternalPlan;
+    var original = player.Station;
+    RepairSelectionState.Current = ExternalPlan(player, item);
+    RepairService.TryRepairSelected(player);
+    RepairService.UpdatePendingRepair();
+    player.Station = new();
+    Assert(!CraftFromRepairIntegration.Valid!(), "stale station accepted");
+    player.Station = original;
+    RepairSelectionState.Current = ExternalPlan(player, other);
+    Assert(!CraftFromRepairIntegration.Valid!(), "stale selection accepted");
+    RepairSelectionState.Current = ExternalPlan(player, item);
+    RepairService.CancelPendingRepair();
+    Assert(!CraftFromRepairIntegration.Valid!(), "closed session still valid");
+    CraftFromRepairIntegration.Apply!(0, () => throw new InvalidOperationException("receipt after close"));
+    CraftFromRepairIntegration.Done!(0, "stale");
+    RepairService.UpdatePendingRepair();
+    Assert(item.m_durability == 25 && player.SkillGains.Count == 0 && player.Inventory.RemovalCount == 0, "stale repair changed gear");
+}
+
+static void DeferredBatch()
+{
+    var player = new Player { Station = new() };
+    var unique = Gear(player, "Rune");
+    var first = Gear(player, "Sword");
+    var later = Gear(player, "Bow");
+    Material(player, "Iron", 1);
+    RepairCostSystem.PreviewBuilder = (p, i) =>
+    {
+        var price = ExternalPlan(p, i);
+        if (i == unique) price.PaymentKind = RepairPaymentKind.PovUnique;
+        return price;
+    };
+    RepairService.RepairAllAffordable(player);
+    RepairService.UpdatePendingRepair();
+    player.Inventory.RemoveItem("Iron", 1, -1, true);
+    CraftFromRepairIntegration.Apply!(0, () => {});
+    CraftFromRepairIntegration.Done!(1, "ok");
+    RepairService.UpdatePendingRepair();
+    RepairService.UpdatePendingRepair();
+    Assert(unique.m_durability == 25 && first.m_durability == 100 && later.m_durability == 25, "wrong batch target");
+    Assert(CraftFromRepairIntegration.UniqueTarget == null && CraftFromRepairIntegration.Calls == 1, "extra request");
+}
+
+static void SelectedUnique()
+{
+    var player = new Player { Station = new() };
+    var first = Gear(player, "Other");
+    var unique = Gear(player, "Rune");
+    var quote = new RepairPreview { Item = unique, PaymentKind = RepairPaymentKind.PovUnique };
+    RepairCostSystem.PreviewBuilder = (p, item) => quote;
+    RepairSelectionState.Current = quote;
+    Assert(RepairService.TryRepairSelected(player) && CraftFromRepairIntegration.UniqueTarget == null, "started inside native button");
+    RepairService.UpdatePendingRepair();
+    Assert(CraftFromRepairIntegration.UniqueTarget == unique && CraftFromRepairIntegration.UniqueValid!(), "wrong unique target");
+    unique.m_durability = 100; // PoV owns durability and XP.
+    CraftFromRepairIntegration.UniqueDone!(true);
+    RepairService.UpdatePendingRepair();
+    Assert(first.m_durability == 25 && player.SkillGains.Count == 0 && CraftFromRepairIntegration.Calls == 0
+        && CraftingFreeRepairSystem.Completed.Count == 0 && player.Inventory.ChangedCount == 1, "duplicated native accounting");
 }

@@ -6,7 +6,7 @@ using Object = UnityEngine.Object;
 
 namespace RepairRequiresMaterials;
 
-internal static class RepairService
+internal static partial class RepairService
 {
     private static readonly HashSet<Inventory> DirtyInventories = new();
     private static bool _isFlushingStateChanges;
@@ -26,7 +26,7 @@ internal static class RepairService
         }
         finally
         {
-            FinishRepairOperation();
+            if (_pending == null) FinishRepairOperation();
         }
     }
 
@@ -46,59 +46,59 @@ internal static class RepairService
 
         _repairInProgress = true;
         int repaired = 0;
-        try
-        {
-            // Snapshot once: inventory callbacks must not extend or restart an auto-repair pass.
-            List<ItemDrop.ItemData> candidates = new();
-            RepairCostSystem.GetRepairableItems(player, candidates);
-            HashSet<ItemDrop.ItemData> attempted = new();
-            foreach (ItemDrop.ItemData item in candidates)
-            {
-                if (!HasSameRepairContext(player, station))
-                {
-                    break;
-                }
-
-                if (!attempted.Add(item)
-                    || !RepairCostSystem.TryGetRepairPreview(player, item, out RepairPreview? preview)
-                    || preview == null)
-                {
-                    continue;
-                }
-
-                // Reprice after the previous payment, and recheck callbacks before charging.
-                if (!HasSameRepairContext(player, station))
-                {
-                    break;
-                }
-
-                if (!TryRepairItem(player, preview))
-                {
-                    continue;
-                }
-
-                repaired++;
-                NotifyRepairCompleted(player, preview,
-                    HasSameRepairContext(player, station) ? station : null);
-            }
-
-            return repaired;
-        }
-        finally
+        List<ItemDrop.ItemData> candidates = new();
+        int index = 0;
+        int generation = _generation;
+        void Advance()
         {
             try
             {
-                if (repaired > 0)
+                while (generation == _generation && index < candidates.Count && HasSameRepairContext(player, station))
                 {
-                    RunPostRepairAction("repair selection refresh",
-                        () => RepairSelectionState.Refresh(player, force: true));
+                    var item = candidates[index++];
+                    if (!RepairCostSystem.TryGetRepairPreview(player, item, out var preview) || preview == null
+                        || preview.PaymentKind == RepairPaymentKind.PovUnique || !HasSameRepairContext(player, station))
+                        continue;
+                    if (NeedsDeferredPayment(preview))
+                    {
+                        if (!RepairCostSystem.CanAfford(player, preview)) continue;
+                        QueueRepair(player, preview, manual: false, success =>
+                        {
+                            if (success) repaired++;
+                            Advance();
+                        });
+                        return;
+                    }
+                    if (!TryRepairItem(player, preview)) continue;
+                    repaired++;
+                    NotifyRepairCompleted(player, preview, HasSameRepairContext(player, station) ? station : null);
                 }
             }
             finally
             {
-                FinishRepairOperation();
+                if (_pending == null)
+                {
+                    try
+                    {
+                        if (repaired > 0 && generation == _generation)
+                            RunPostRepairAction("repair selection refresh", () => RepairSelectionState.Refresh(player, force: true));
+                    }
+                    finally { FinishRepairOperation(); }
+                }
             }
         }
+        try
+        {
+            RepairCostSystem.GetRepairableItems(player, candidates);
+            candidates = candidates.Distinct().ToList();
+        }
+        catch
+        {
+            FinishRepairOperation();
+            throw;
+        }
+        Advance();
+        return repaired; // Deferred completions are observed by their callbacks.
     }
 
     private static bool HasSameRepairContext(Player player, CraftingStation station)
@@ -179,7 +179,22 @@ internal static class RepairService
             return false;
         }
 
-        if (!TryRepairItem(player, currentPreview))
+        bool deferred = NeedsDeferredPayment(currentPreview);
+        if (deferred && RepairCostSystem.CanAfford(player, currentPreview))
+        {
+            QueueRepair(player, currentPreview, manual: true, success =>
+            {
+                try
+                {
+                    if (!success && player == Player.m_localPlayer)
+                        player.Message(MessageHud.MessageType.Center, "$msg_missingrequirement");
+                }
+                finally { FinishRepairOperation(); }
+            });
+            return true;
+        }
+
+        if (deferred || !TryRepairItem(player, currentPreview))
         {
             player.Message(MessageHud.MessageType.Center, "$msg_missingrequirement");
             RepairSelectionState.Refresh(player, force: true);
@@ -228,13 +243,18 @@ internal static class RepairService
 
         float repairedFraction = 1f - preview.Item.m_durability / maxDurability;
         preview.Item.m_durability = maxDurability;
+        CompleteItem(player, preview, repairedFraction);
+        return true;
+    }
+
+    private static void CompleteItem(Player player, RepairPreview preview, float repairedFraction)
+    {
         MarkInventoryDirty(player.GetInventory());
         RepairCostRoundingSystem.CompleteSuccessfulRepair(player, preview);
         CraftingFreeRepairSystem.CompleteSuccessfulRepair(player, preview);
         RunPostRepairAction(
             "crafting skill gain",
             () => player.RaiseSkill(Skills.SkillType.Crafting, repairedFraction));
-        return true;
     }
 
     private static bool ConsumeRequirements(Player player, RepairPreview preview)

@@ -11,6 +11,7 @@ using UnityEngine;
 namespace RepairRequiresMaterials;
 
 [BepInPlugin(ModGuid, ModName, ModVersion)]
+[BepInDependency(CraftFromRepairIntegration.PluginGuid, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency(AzuCraftyBoxesCompat.PluginGuid, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency(ArtisanMasteryCompat.PluginGuid, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency(PathOfValheimanCompat.PluginGuid, BepInDependency.DependencyFlags.SoftDependency)]
@@ -322,9 +323,12 @@ public sealed class RepairRequiresMaterialsPlugin : BaseUnityPlugin
         ArtisanMasteryCompat.Initialize(_harmony);
         ArtisanStorageCompat.Initialize(_harmony);
         PathOfValheimanCompat.Initialize(_harmony);
+        CraftFromRepairIntegration.Initialize();
         Config.Save();
         SetupWatcher();
     }
+
+    private void Update() => RepairService.UpdatePendingRepair();
 
     private void OnDestroy()
     {
@@ -349,6 +353,8 @@ public sealed class RepairRequiresMaterialsPlugin : BaseUnityPlugin
                     }
                     finally
                     {
+                        RepairService.CancelPendingRepair();
+                        CraftFromRepairIntegration.Shutdown();
                         ArtisanStorageCompat.Shutdown();
                         PathOfValheimanCompat.Shutdown();
                         _harmony.UnpatchSelf();

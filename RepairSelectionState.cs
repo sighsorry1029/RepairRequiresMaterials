@@ -17,6 +17,9 @@ internal static class RepairSelectionState
     private static float _lastRefreshTime = float.NegativeInfinity;
 
     internal static int CandidateCount => Candidates.Count;
+    internal static bool IsSelected(Player player, ItemDrop.ItemData item) =>
+        ReferenceEquals(_player, player) && ReferenceEquals(_selectedItem, item);
+
     internal static int SelectedIndex => _selectedIndex;
 
     internal static bool Refresh(Player player, bool force = false)

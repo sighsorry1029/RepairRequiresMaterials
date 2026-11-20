@@ -183,3 +183,19 @@ namespace RepairRequiresMaterials
         }
     }
 }
+
+namespace RepairRequiresMaterials
+{
+    internal static class CraftFromRepairIntegration
+    {
+        internal static bool Installed;
+        internal static bool Allow;
+        internal static readonly Dictionary<string, int> Stock = new();
+        internal static bool CanUseChestMaterials(Player player) => Installed && Allow;
+        internal static int Count(Player player, string prefab) => Stock.GetValueOrDefault(prefab);
+        internal static bool IsUnique(ItemDrop.ItemData item) => false;
+        internal static bool AtUniqueTable(Player player, ItemDrop.ItemData item) => false;
+        internal static bool TryUniquePreview(Player player, ItemDrop.ItemData item, out RepairPreview? preview)
+        { preview = null; return false; }
+    }
+}

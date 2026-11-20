@@ -639,6 +639,31 @@ var tests = new (string Name, Action Run)[]
             EnableFreeChance(0f, 100f);
         }
     }),
+    ("CraftFrom owns the count, honors the locked repair node and preserves the accepted alternative after debit", () =>
+    {
+        CraftFromRepairIntegration.Installed = true;
+        CraftFromRepairIntegration.Allow = true;
+        AzuCraftyBoxesCompat.Enabled = true;
+        AzuCraftyBoxesCompat.NearbyCounts["Iron"] = 2000;
+        CraftFromRepairIntegration.Stock["Wood"] = 700;
+        var (player, item, recipe) = Setup(100f, Resource("Iron", 1), Resource("Wood", 1));
+        recipe.m_requireOnlyOneIngredient = true;
+        var quoted = Preview(player, item);
+        True(quoted.UsesCraftFrom);
+        Equal("Wood", quoted.Costs[0].ResourcePrefabName);
+        Equal(700, quoted.Costs[0].AvailableAmount);
+        CraftFromRepairIntegration.Stock.Clear();
+        Equal("Iron", Preview(player, item).Costs[0].ResourcePrefabName);
+        True(RepairCostSystem.TryGetRepairPreview(player, item, out var afterDebit, quoted));
+        True(quoted.HasSamePaymentPlan(afterDebit!));
+        CraftFromRepairIntegration.Allow = false;
+        var locked = Preview(player, item);
+        False(locked.UsesNearbyContainers);
+        False(RepairCostSystem.CanAfford(player, locked));
+        CraftFromRepairIntegration.Allow = true;
+        Plugin.BaseMaterialCostPercent.Value = 0;
+        False(quoted.HasSamePaymentPlan(Preview(player, item)));
+    }),
     ("Nearby-container counts still participate and safely fall back", () =>
     {
         Plugin.MinimumOneMaterialPerRepair.Value = Toggle.On;
@@ -677,6 +702,9 @@ static void Reset()
     Plugin.GalleonAnvilFreeRepairBonus.Value = 15f;
     RepairCostSystem.SetBlacklistedPrefabPatterns("");
     RepairRecipeCatalog.Recipes.Clear();
+    CraftFromRepairIntegration.Installed = false;
+    CraftFromRepairIntegration.Allow = false;
+    CraftFromRepairIntegration.Stock.Clear();
     AzuCraftyBoxesCompat.Enabled = false;
     AzuCraftyBoxesCompat.FailCount = false;
     AzuCraftyBoxesCompat.NearbyCounts.Clear();

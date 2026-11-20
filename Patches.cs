@@ -6,8 +6,9 @@ namespace RepairRequiresMaterials;
 [HarmonyPatch(typeof(InventoryGui), nameof(InventoryGui.HaveRepairableItems))]
 internal static class InventoryGuiHaveRepairableItemsPatch
 {
-    private static bool Prefix(ref bool __result)
+    private static bool Prefix(ref bool __result, out bool? __state)
     {
+        __state = null;
         Player player = Player.m_localPlayer;
         if ((Object)(object)player == null)
         {
@@ -18,14 +19,23 @@ internal static class InventoryGuiHaveRepairableItemsPatch
         __result = RepairSelectionState.TryGetSelectedPreview(player, out RepairPreview? preview)
             && preview != null
             && RepairCostSystem.CanAfford(player, preview);
+        if (CraftFromRepairIntegration.HandlesRepairButton(player)) __state = __result;
         return false;
+    }
+
+    // PoV may enable the button for a different worn unique. RRM displays one exact selection.
+    [HarmonyAfter(PathOfValheimanCompat.PluginGuid)]
+    [HarmonyPriority(Priority.Last)]
+    private static void Postfix(ref bool __result, bool? __state)
+    {
+        if (__state.HasValue) __result = __state.Value;
     }
 }
 
 [HarmonyPatch(typeof(InventoryGui), nameof(InventoryGui.RepairOneItem))]
 internal static class InventoryGuiRepairOneItemPatch
 {
-    [HarmonyBefore("sighsorry.Homestead")]
+    [HarmonyBefore("sighsorry.Homestead", "sighsorry.CraftFrom.PoVRunes", PathOfValheimanCompat.PluginGuid)]
     private static bool Prefix()
     {
         Player player = Player.m_localPlayer;
@@ -71,6 +81,7 @@ internal static class InventoryGuiHidePatch
 {
     private static void Postfix()
     {
+        RepairService.CancelPendingRepair();
         ArtisanMasteryCompat.CloseStation();
         RepairStripController.Hide();
         RepairService.FlushDirtyNotifications();
@@ -82,6 +93,7 @@ internal static class InventoryGuiOnDestroyPatch
 {
     private static void Prefix()
     {
+        RepairService.CancelPendingRepair();
         ArtisanMasteryCompat.CloseStation();
         RepairStripController.Destroy();
         RepairSelectionState.Reset();
