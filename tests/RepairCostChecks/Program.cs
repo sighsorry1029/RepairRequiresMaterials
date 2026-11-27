@@ -131,6 +131,28 @@ var tests = new (string Name, Action Run)[]
         Equal(1, preview.Costs.Count);
         Equal("Iron", preview.Costs[0].ResourcePrefabName);
     }),
+    ("Built-in mold patterns survive changes to the custom blacklist without overmatching", () =>
+    {
+        var (player, item, _) = Setup(100f,
+            Resource("MoldArmorGoldChest", 2), Resource("MoldStaffthunderblood", 2),
+            Resource("VAknife_gold_mold", 2), Resource("VAGold_dualaxes_mold", 2),
+            Resource("mOlDStaff", 2), Resource("Knife_MOLD", 2),
+            Resource("IronMold", 2), Resource("Knife_mold_core", 2), Resource("CustomOre", 2));
+        foreach (string config in new[] { "", "Custom*", "" })
+        {
+            RepairCostSystem.SetBlacklistedPrefabPatterns(config);
+            var costs = Preview(player, item).Costs.Select(c => c.ResourcePrefabName).ToHashSet();
+            True(costs.SetEquals(config.Length == 0
+                ? new[] { "IronMold", "Knife_mold_core", "CustomOre" }
+                : new[] { "IronMold", "Knife_mold_core" }));
+        }
+    }),
+    ("A recipe that requires only molds cannot become a free repair", () =>
+    {
+        var (player, item, _) = Setup(100f, Resource("MoldArmorGoldChest", 2), Resource("VAknife_gold_mold", 2));
+        Equal(0, Candidates(player).Count);
+        False(RepairCostSystem.TryGetRepairPreview(player, item, out _));
+    }),
     ("Only-one recipe selects one affordable nonzero alternative", () =>
     {
         Plugin.MinimumOneMaterialPerRepair.Value = Toggle.On;

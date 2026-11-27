@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.3
+
+- Added CraftFrom chest support for manual repairs and Path of Valheiman's Auto Repair. With both mods installed, repairs respect CraftFrom's chest-node setting. PoV unique items use Azurite Dust at the runic anvil.
+- Excluded crafting molds matching `Mold*` or `*_mold` from repair costs, even when the repair material blacklist is empty. Matching ignores case.
+- Shortened the README and added detailed gameplay and build guides. The Showcase keeps all six original images and GIFs.
+- Updated the required Valheim BepInEx pack to 5.4.2360.
+
 ## 1.1.2
 
 - Added optional Path of Valheiman compatibility: Auto Repair uses RRM costs and skips equipment with missing materials instead of stopping the whole batch.

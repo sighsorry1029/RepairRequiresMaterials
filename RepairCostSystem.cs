@@ -116,7 +116,8 @@ internal sealed class RepairMaterialCost
 internal static class RepairCostSystem
 {
     private const string OnlyOneIngredientRoundingKey = "#only-one-ingredient-group";
-    private static volatile PrefabPatternMatcher _blacklistedMaterialPrefabs = PrefabPatternMatcher.Empty;
+    private const string BuiltInRepairMaterialPatterns = "Mold*, *_mold";
+    private static volatile PrefabPatternMatcher _blacklistedMaterialPrefabs = PrefabPatternMatcher.Parse(BuiltInRepairMaterialPatterns);
 
     private sealed class AggregatedRequirement
     {
@@ -142,7 +143,7 @@ internal static class RepairCostSystem
 
     internal static void SetBlacklistedPrefabPatterns(string? patterns)
     {
-        _blacklistedMaterialPrefabs = PrefabPatternMatcher.Parse(patterns);
+        _blacklistedMaterialPrefabs = PrefabPatternMatcher.Parse(BuiltInRepairMaterialPatterns + "," + patterns);
     }
 
     internal static void GetRepairableItems(Player player, List<ItemDrop.ItemData> results)

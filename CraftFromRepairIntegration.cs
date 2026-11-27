@@ -51,7 +51,11 @@ public static class CraftFromRepairIntegration
             var assembly = pov.Instance.GetType().Assembly;
             var repair = assembly.GetType("PassiveTree.Loot.UniqueRepair");
             unique = Bind<Func<ItemDrop.ItemData, bool>>(repair, "Applies");
-            chestNode = Bind<Func<bool>>(assembly.GetType("PassiveTree.CraftAttributes"), "get_ChestsForRepair");
+            var hasNode = Bind<Func<bool>>(assembly.GetType("PassiveTree.CraftAttributes"), "get_ChestsForRepair");
+            var policy = api?.GetProperty("RequirePoVChestNodes", BindingFlags.Public | BindingFlags.Static)?.GetGetMethod();
+            var requireNode = (Func<bool>?)policy?.CreateDelegate(typeof(Func<bool>));
+            // Earlier CraftFrom versions always required PoV's repair node.
+            chestNode = requireNode == null ? hasNode : () => !requireNode() || hasNode();
             atTable = Bind<Func<Player, bool>>(assembly.GetType("PassiveTree.RunicCraft.Anvil"), "AtTable");
             dustPrice = Bind<Func<int>>(repair, "get_Cost");
             dustStock = Bind<Func<Player, Container?, int>>(repair, "Stock");
